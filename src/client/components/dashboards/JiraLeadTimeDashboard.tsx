@@ -20,6 +20,7 @@ import {
   HelpCircle,
   TrendingDown,
   ShieldAlert,
+  Users,
 } from 'lucide-react';
 import { JiraLeadTimeIssue, JiraLeadTimeResponse } from '../../types';
 import { ExportChartButton } from '../ExportChartButton';
@@ -73,6 +74,8 @@ export const JiraLeadTimeDashboard: React.FC<JiraLeadTimeDashboardProps> = ({ on
   const [isLiquidoMode, setIsLiquidoMode] = useState<boolean>(true);
   const [statusFilter, setStatusFilter] = useState<'all' | 'completed_only'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [userMetricMode, setUserMetricMode] = useState<'avg' | 'total'>('avg');
+  const [selectedChartUser, setSelectedChartUser] = useState<string>('all');
 
   // Ordenação da Tabela
   const [sortField, setSortField] = useState<SortField>('lead_time');
@@ -442,6 +445,115 @@ export const JiraLeadTimeDashboard: React.FC<JiraLeadTimeDashboardProps> = ({ on
       },
     };
   }, [filteredIssues, isLiquidoMode]);
+
+  // Métricas de Lead Time por Status segregado por Usuário (a partir da 1ª atribuição; sem "Sem responsável")
+  const userStatusMetrics = useMemo(() => {
+    const STATUS_COLORS = [
+      { bar: 'bg-indigo-500', dot: 'bg-indigo-500', badge: 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/20' },
+      { bar: 'bg-violet-500', dot: 'bg-violet-500', badge: 'bg-violet-500/10 text-violet-700 dark:text-violet-300 border-violet-500/20' },
+      { bar: 'bg-sky-500', dot: 'bg-sky-500', badge: 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/20' },
+      { bar: 'bg-emerald-500', dot: 'bg-emerald-500', badge: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20' },
+      { bar: 'bg-amber-500', dot: 'bg-amber-500', badge: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20' },
+      { bar: 'bg-rose-500', dot: 'bg-rose-500', badge: 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20' },
+      { bar: 'bg-cyan-500', dot: 'bg-cyan-500', badge: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border-cyan-500/20' },
+      { bar: 'bg-fuchsia-500', dot: 'bg-fuchsia-500', badge: 'bg-fuchsia-500/10 text-fuchsia-700 dark:text-fuchsia-300 border-fuchsia-500/20' },
+      { bar: 'bg-orange-500', dot: 'bg-orange-500', badge: 'bg-orange-500/10 text-orange-700 dark:text-orange-300 border-orange-500/20' },
+      { bar: 'bg-teal-500', dot: 'bg-teal-500', badge: 'bg-teal-500/10 text-teal-700 dark:text-teal-300 border-teal-500/20' },
+    ];
+
+    const globalStatusTotals = new Map<string, number>();
+    const userMap = new Map<
+      string,
+      {
+        totalDays: number;
+        issueKeys: Set<string>;
+        statuses: Map<string, { totalDays: number; issueKeys: Set<string> }>;
+      }
+    >();
+
+    for (const iss of filteredIssues) {
+      const entries = iss.user_status_times || [];
+      for (const entry of entries) {
+        if (!entry.user || entry.days <= 0) continue;
+
+        globalStatusTotals.set(entry.status, (globalStatusTotals.get(entry.status) || 0) + entry.days);
+
+        if (!userMap.has(entry.user)) {
+          userMap.set(entry.user, {
+            totalDays: 0,
+            issueKeys: new Set<string>(),
+            statuses: new Map(),
+          });
+        }
+        const u = userMap.get(entry.user)!;
+        u.totalDays += entry.days;
+        u.issueKeys.add(iss.key);
+
+        if (!u.statuses.has(entry.status)) {
+          u.statuses.set(entry.status, { totalDays: 0, issueKeys: new Set<string>() });
+        }
+        const st = u.statuses.get(entry.status)!;
+        st.totalDays += entry.days;
+        st.issueKeys.add(iss.key);
+      }
+    }
+
+    const orderedStatuses = Array.from(globalStatusTotals.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([status]) => status);
+
+    const statusColorMap = new Map<string, (typeof STATUS_COLORS)[number]>();
+    orderedStatuses.forEach((st, idx) => {
+      statusColorMap.set(st, STATUS_COLORS[idx % STATUS_COLORS.length]);
+    });
+
+    const users = Array.from(userMap.entries()).map(([user, info]) => {
+      const issueCount = info.issueKeys.size;
+      const totalDays = parseFloat(info.totalDays.toFixed(1));
+      const avgDays = issueCount > 0 ? parseFloat((info.totalDays / issueCount).toFixed(1)) : 0;
+
+      const statusBreakdown = Array.from(info.statuses.entries())
+        .map(([status, stInfo]) => {
+          const stTotal = parseFloat(stInfo.totalDays.toFixed(1));
+          // Média considerando os cards em que o usuário atuou (para que a soma das médias por status seja igual à média total do usuário)
+          const stAvg = issueCount > 0 ? parseFloat((stInfo.totalDays / issueCount).toFixed(1)) : 0;
+          return {
+            status,
+            totalDays: stTotal,
+            avgDays: stAvg,
+            issueCount: stInfo.issueKeys.size,
+            color: statusColorMap.get(status) || STATUS_COLORS[0],
+          };
+        })
+        .sort((a, b) => (userMetricMode === 'avg' ? b.avgDays - a.avgDays : b.totalDays - a.totalDays));
+
+      return {
+        user,
+        issueCount,
+        totalDays,
+        avgDays,
+        statusBreakdown,
+      };
+    });
+
+    users.sort((a, b) => (userMetricMode === 'avg' ? b.avgDays - a.avgDays : b.totalDays - a.totalDays));
+
+    const visibleUsers = selectedChartUser === 'all' ? users : users.filter((u) => u.user === selectedChartUser);
+    const maxVal = visibleUsers.reduce((max, u) => {
+      const val = userMetricMode === 'avg' ? u.avgDays : u.totalDays;
+      return val > max ? val : max;
+    }, 0);
+
+    return {
+      users,
+      visibleUsers,
+      orderedStatuses: orderedStatuses.map((st) => ({
+        status: st,
+        color: statusColorMap.get(st) || STATUS_COLORS[0],
+      })),
+      maxVal,
+    };
+  }, [filteredIssues, userMetricMode, selectedChartUser]);
 
   // Ordenação da Tabela Detalhada
   const sortedIssues = useMemo(() => {
@@ -1098,6 +1210,175 @@ export const JiraLeadTimeDashboard: React.FC<JiraLeadTimeDashboardProps> = ({ on
             )}
           </div>
         </div>
+      </div>
+
+      {/* Gráfico 3: Lead Time por Status, Segregado por Usuário */}
+      <div
+        id="chart-leadtime-user-status"
+        className="p-5 rounded-2xl bg-white dark:bg-[#0e1628]/90 border border-slate-200 dark:border-slate-800 shadow-xl space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Users className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
+              Lead Time por Status (Segregado por Usuário)
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Tempo de permanência em cada status por responsável, contabilizado a partir da primeira atribuição
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Filtro de Usuário */}
+            {userStatusMetrics.users.length > 0 && (
+              <select
+                value={selectedChartUser}
+                onChange={(e) => setSelectedChartUser(e.target.value)}
+                className="text-xs font-medium bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+              >
+                <option value="all">Todos os usuários ({userStatusMetrics.users.length})</option>
+                {userStatusMetrics.users.map((u) => (
+                  <option key={u.user} value={u.user}>
+                    {u.user} ({u.issueCount} cards)
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {/* Alternar Média vs Total */}
+            <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-900 p-0.5 border border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setUserMetricMode('avg')}
+                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                  userMetricMode === 'avg'
+                    ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-300 shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                }`}
+              >
+                Média / Card
+              </button>
+              <button
+                type="button"
+                onClick={() => setUserMetricMode('total')}
+                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                  userMetricMode === 'total'
+                    ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-300 shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                }`}
+              >
+                Tempo Total
+              </button>
+            </div>
+
+            <ExportChartButton
+              targetId="chart-leadtime-user-status"
+              fileName="leadtime-por-status-por-usuario"
+              onShowToast={onShowToast}
+            />
+          </div>
+        </div>
+
+        {/* Legenda de Status */}
+        {userStatusMetrics.orderedStatuses.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pb-1">
+            {userStatusMetrics.orderedStatuses.map(({ status, color }) => (
+              <div key={status} className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 font-medium">
+                <span className={`w-2.5 h-2.5 rounded-full ${color.dot}`} />
+                <span>{status}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Barras Empilhadas por Usuário */}
+        {userStatusMetrics.visibleUsers.length === 0 ? (
+          <p className="text-xs text-slate-500 italic py-8 text-center">
+            Nenhum registro de atribuição de usuário encontrado para os filtros selecionados.
+          </p>
+        ) : (
+          <div className="space-y-4 pt-1">
+            {userStatusMetrics.visibleUsers.map((u) => {
+              const userVal = userMetricMode === 'avg' ? u.avgDays : u.totalDays;
+              const barTotalPct = userStatusMetrics.maxVal > 0 ? (userVal / userStatusMetrics.maxVal) * 100 : 0;
+              const initials = u.user
+                .split(' ')
+                .filter(Boolean)
+                .slice(0, 2)
+                .map((p) => p[0]?.toUpperCase())
+                .join('');
+
+              return (
+                <div
+                  key={u.user}
+                  className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800/80 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2.5">
+                      <span className="w-7 h-7 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25 flex items-center justify-center text-[10px] font-bold">
+                        {initials || '?'}
+                      </span>
+                      <div>
+                        <span className="font-bold text-slate-800 dark:text-slate-100">{u.user}</span>
+                        <span className="ml-2 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                          {u.issueCount} {u.issueCount === 1 ? 'card' : 'cards'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="font-mono text-right">
+                      <span className="font-bold text-slate-900 dark:text-white text-sm">
+                        {userVal} <span className="text-slate-500 dark:text-slate-400 font-normal text-xs">dias</span>
+                      </span>
+                      <span className="text-[10px] text-slate-400 dark:text-slate-500 ml-2">
+                        ({userMetricMode === 'avg' ? `${u.totalDays}d total` : `${u.avgDays}d méd/card`})
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Barra empilhada por status */}
+                  <div className="h-3.5 w-full bg-slate-200/70 dark:bg-slate-900 rounded-full overflow-hidden p-0.5 border border-slate-200 dark:border-slate-800/80">
+                    <div
+                      className="h-full rounded-full overflow-hidden flex transition-all duration-700"
+                      style={{ width: `${Math.max(barTotalPct, 2)}%` }}
+                    >
+                      {u.statusBreakdown.map((st) => {
+                        const segVal = userMetricMode === 'avg' ? st.avgDays : st.totalDays;
+                        const segPct = userVal > 0 ? (segVal / userVal) * 100 : 0;
+                        if (segPct <= 0) return null;
+                        return (
+                          <div
+                            key={st.status}
+                            className={`h-full ${st.color.bar} border-r border-white/20 dark:border-slate-950/30 last:border-r-0`}
+                            style={{ width: `${segPct}%` }}
+                            title={`${st.status}: ${st.avgDays}d méd/card (${st.totalDays}d total em ${st.issueCount} cards)`}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Detalhamento em badges por status */}
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {u.statusBreakdown.map((st) => (
+                      <span
+                        key={st.status}
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] font-semibold border ${st.color.badge}`}
+                        title={`${st.status}: ${st.avgDays}d méd/card | ${st.totalDays}d total (${st.issueCount} cards)`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full ${st.color.dot}`} />
+                        <span>{st.status}:</span>
+                        <span className="font-mono font-bold">
+                          {userMetricMode === 'avg' ? `${st.avgDays}d` : `${st.totalDays}d`}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Destaques e Outliers do Período */}

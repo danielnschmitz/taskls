@@ -411,10 +411,17 @@ export interface DashboardMetaItem {
   icon: string;
 }
 
+export interface JiraUserStatusTime {
+  user: string;
+  status: string;
+  days: number;
+}
+
 export interface JiraLeadTimeIssue {
   key: string;
   summary: string;
   status: string;
+  assignee?: string | null;
   issuetype: string;
   canal: string | null;
   isDone: boolean;
@@ -435,6 +442,7 @@ export interface JiraLeadTimeIssue {
   lead_time_liquido: number | null;
   cycle_time_tecnico: number | null;
   cycle_time_liquido: number | null;
+  user_status_times?: JiraUserStatusTime[];
   url: string;
 }
 

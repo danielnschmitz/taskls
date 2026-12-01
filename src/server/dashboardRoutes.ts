@@ -193,6 +193,7 @@ dashboardRoutes.get('/jira-lead-time', async (req: Request, res: Response): Prom
       'summary',
       'issuetype',
       'status',
+      'assignee',
       'created',
       'resolutiondate',
       'updated',
@@ -218,6 +219,7 @@ dashboardRoutes.get('/jira-lead-time', async (req: Request, res: Response): Prom
       const payload: any = {
         jql,
         fields: queryFields,
+        expand: 'changelog',
         maxResults: 100,
       };
       if (nextPageToken) {
@@ -271,6 +273,128 @@ dashboardRoutes.get('/jira-lead-time', async (req: Request, res: Response): Prom
       'closed',
       'resolved',
     ]);
+
+    // Helper para calcular tempo por (usuário, status) a partir da primeira atribuição de usuário
+    const computeUserStatusDurations = (
+      created: Date | null,
+      endDate: Date,
+      currentStatus: string,
+      currentAssignee: string | null,
+      histories: any[]
+    ): Array<{ user: string; status: string; days: number }> => {
+      if (!created) return [];
+      const createdMs = created.getTime();
+      const endMs = endDate.getTime();
+      if (endMs <= createdMs) return [];
+
+      // Ordenar histórico cronologicamente
+      const sortedHistories = [...histories].sort((a, b) => {
+        const ta = a.created ? new Date(a.created).getTime() : 0;
+        const tb = b.created ? new Date(b.created).getTime() : 0;
+        return ta - tb;
+      });
+
+      interface ChangeEvent {
+        timestamp: number;
+        field: 'status' | 'assignee';
+        from: string | null;
+        to: string | null;
+      }
+
+      const events: ChangeEvent[] = [];
+      for (const h of sortedHistories) {
+        if (!h.created || !Array.isArray(h.items)) continue;
+        const ts = new Date(h.created).getTime();
+        if (Number.isNaN(ts)) continue;
+        for (const item of h.items) {
+          const field = (item.field || '').toLowerCase();
+          if (field === 'status' || field === 'assignee') {
+            events.push({
+              timestamp: ts,
+              field: field as 'status' | 'assignee',
+              from: item.fromString && String(item.fromString).trim() ? String(item.fromString).trim() : null,
+              to: item.toString && String(item.toString).trim() ? String(item.toString).trim() : null,
+            });
+          }
+        }
+      }
+
+      const firstStatusEvt = events.find((e) => e.field === 'status');
+      const firstAssigneeEvt = events.find((e) => e.field === 'assignee');
+
+      let stateStatus: string = firstStatusEvt?.from || currentStatus;
+      let stateAssignee: string | null = firstAssigneeEvt !== undefined ? firstAssigneeEvt.from : currentAssignee;
+      let hasEverBeenAssigned = Boolean(stateAssignee);
+      let prevTime = createdMs;
+
+      const accMs = new Map<string, number>();
+      const addDuration = (user: string | null, status: string, durationMs: number) => {
+        if (!user || !status || durationMs <= 0) return;
+        const key = `${user}|||${status}`;
+        accMs.set(key, (accMs.get(key) || 0) + durationMs);
+      };
+
+      for (const evt of events) {
+        const tClamped = Math.min(Math.max(evt.timestamp, createdMs), endMs);
+        if (tClamped > prevTime && hasEverBeenAssigned && stateAssignee) {
+          addDuration(stateAssignee, stateStatus, tClamped - prevTime);
+        }
+        prevTime = tClamped;
+
+        if (evt.field === 'status' && evt.to) {
+          stateStatus = evt.to;
+        } else if (evt.field === 'assignee') {
+          stateAssignee = evt.to;
+          if (evt.to) {
+            hasEverBeenAssigned = true;
+          }
+        }
+      }
+
+      if (endMs > prevTime && hasEverBeenAssigned && stateAssignee) {
+        addDuration(stateAssignee, stateStatus, endMs - prevTime);
+      }
+
+      const result: Array<{ user: string; status: string; days: number }> = [];
+      for (const [key, ms] of accMs.entries()) {
+        const [user, status] = key.split('|||');
+        const days = parseFloat((ms / (1000 * 60 * 60 * 24)).toFixed(2));
+        if (days > 0) {
+          result.push({ user, status, days });
+        }
+      }
+
+      return result.sort((a, b) => b.days - a.days);
+    };
+
+    // Buscar páginas restantes de changelog para issues com mais de 100 registros (raro)
+    for (const issue of allRawIssues) {
+      const cl = issue.changelog;
+      if (cl && typeof cl.total === 'number' && Array.isArray(cl.histories) && cl.total > cl.histories.length) {
+        try {
+          let startAt = cl.histories.length;
+          while (startAt < cl.total && startAt < 500) {
+            const clRes = await fetch(
+              `https://${host}/rest/api/3/issue/${issue.key}/changelog?startAt=${startAt}&maxResults=100`,
+              {
+                headers: {
+                  Authorization: getAuthHeader(config),
+                  Accept: 'application/json',
+                },
+              }
+            );
+            if (!clRes.ok) break;
+            const clData: any = await clRes.json();
+            const values = Array.isArray(clData.values) ? clData.values : [];
+            if (values.length === 0) break;
+            cl.histories.push(...values);
+            startAt += values.length;
+          }
+        } catch (err) {
+          console.warn(`[Dashboards] Falha ao paginar changelog de ${issue.key}:`, err);
+        }
+      }
+    }
 
     const issues = allRawIssues.map((issue) => {
       const f = issue.fields || {};
@@ -375,10 +499,21 @@ dashboardRoutes.get('/jira-lead-time', async (req: Request, res: Response): Prom
         }
       }
 
+      const currentAssignee: string | null = f.assignee?.displayName ? String(f.assignee.displayName).trim() : null;
+      const endForTimeline = dt_finalizado || (isDone ? dt_finalizado : nowDate) || nowDate;
+      const user_status_times = computeUserStatusDurations(
+        created,
+        endForTimeline,
+        statusName,
+        currentAssignee,
+        Array.isArray(issue.changelog?.histories) ? issue.changelog.histories : []
+      );
+
       return {
         key: issue.key,
         summary: f.summary || 'Sem resumo',
         status: statusName,
+        assignee: currentAssignee,
         issuetype: f.issuetype?.name || 'Item',
         canal,
         isDone,
@@ -399,6 +534,7 @@ dashboardRoutes.get('/jira-lead-time', async (req: Request, res: Response): Prom
         lead_time_liquido,
         cycle_time_tecnico,
         cycle_time_liquido,
+        user_status_times,
         url: `https://${host}/browse/${issue.key}`,
       };
     });
