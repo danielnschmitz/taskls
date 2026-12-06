@@ -292,18 +292,61 @@ export async function sendWahaTextMessage(params: {
     throw new Error('A mensagem não pode estar vazia.');
   }
 
-  const res = await fetch(`${config.baseUrl}/api/sendText`, {
-    method: 'POST',
-    headers: buildWahaHeaders(config.apiKey),
-    body: JSON.stringify({
-      chatId: targetChatId,
-      text,
-      session: config.session || 'default',
-    }),
-  });
+  const headers = buildWahaHeaders(config.apiKey);
+  const sessionName = config.session || 'default';
+
+  const doSend = () =>
+    fetch(`${config.baseUrl}/api/sendText`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        chatId: targetChatId,
+        text,
+        session: sessionName,
+      }),
+    });
+
+  let res = await doSend();
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => '');
+    let errText = await res.text().catch(() => '');
+
+    // Se a sessão caiu (FAILED/STOPPED), tenta reiniciar automaticamente uma vez
+    if (res.status === 422 && (errText.includes('FAILED') || errText.includes('STOPPED') || errText.includes('Session status'))) {
+      console.warn(`[WAHA] Sessão "${sessionName}" fora do ar (422). Tentando reiniciar automaticamente...`);
+      try {
+        await fetch(`${config.baseUrl}/api/sessions/${encodeURIComponent(sessionName)}/restart`, {
+          method: 'POST',
+          headers,
+        });
+        for (let attempt = 0; attempt < 5; attempt++) {
+          await new Promise((r) => setTimeout(r, 2000));
+          const stRes = await fetch(`${config.baseUrl}/api/sessions/${encodeURIComponent(sessionName)}`, {
+            method: 'GET',
+            headers,
+          });
+          if (stRes.ok) {
+            const stData: any = await stRes.json().catch(() => ({}));
+            if (stData?.status === 'WORKING') {
+              res = await doSend();
+              if (res.ok) {
+                const retryData: any = await res.json().catch(() => ({}));
+                return {
+                  success: true,
+                  messageId: retryData?.id?._serialized || retryData?.id || retryData?.key?.id,
+                  chatId: targetChatId,
+                };
+              }
+              errText = await res.text().catch(() => '');
+              break;
+            }
+          }
+        }
+      } catch (restartErr) {
+        console.warn('[WAHA] Falha ao reiniciar sessão automaticamente:', restartErr);
+      }
+    }
+
     throw new Error(`Erro ao enviar mensagem via WAHA (HTTP ${res.status}): ${errText.slice(0, 200)}`);
   }
 

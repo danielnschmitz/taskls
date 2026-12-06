@@ -108,6 +108,13 @@ dashboardRoutes.get('/meta', async (req: Request, res: Response): Promise<void> 
         category: 'Neogrid',
         icon: 'CheckCircle2',
       },
+      {
+        id: 'lead-time-neo',
+        title: 'LeadTime Produção NEO',
+        description: 'Evolução mensal do lead time médio dos cards em produção da Neogrid (SysMiddle vs Todos)',
+        category: 'Neogrid',
+        icon: 'TrendingUp',
+      },
     ];
 
     res.json({

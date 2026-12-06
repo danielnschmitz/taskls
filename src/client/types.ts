@@ -401,7 +401,7 @@ export interface MeasuresSummary {
 // ==========================================
 // Módulo de Dashboards Analíticos
 // ==========================================
-export type DashboardId = 'lead-time-jira' | 'ativacoes-neo';
+export type DashboardId = 'lead-time-jira' | 'ativacoes-neo' | 'lead-time-neo';
 
 export interface DashboardMetaItem {
   id: DashboardId;

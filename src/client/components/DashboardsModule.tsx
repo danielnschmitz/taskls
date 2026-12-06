@@ -10,6 +10,7 @@ import {
 import { DashboardId } from '../types';
 import { JiraLeadTimeDashboard } from './dashboards/JiraLeadTimeDashboard';
 import { JiraNeoActivationsDashboard } from './dashboards/JiraNeoActivationsDashboard';
+import { JiraNeoLeadTimeDashboard } from './dashboards/JiraNeoLeadTimeDashboard';
 
 interface DashboardsModuleProps {
   onShowToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
@@ -33,6 +34,13 @@ export const DashboardsModule: React.FC<DashboardsModuleProps> = ({ onShowToast 
       badge: 'NEO',
       description: 'Volume de ativações por status, ERP, indústria e histórico mensal em produção',
       icon: <CheckCircle2 className="w-4 h-4" />,
+    },
+    {
+      id: 'lead-time-neo',
+      title: 'LeadTime Produção NEO',
+      badge: 'NEO PRD',
+      description: 'Evolução mensal do lead time médio dos cards em produção (SysMiddle vs Todos)',
+      icon: <TrendingUp className="w-4 h-4" />,
     },
     {
       id: 'lead-time-jira',
@@ -101,6 +109,9 @@ export const DashboardsModule: React.FC<DashboardsModuleProps> = ({ onShowToast 
       {/* Renderização do Dashboard Ativo */}
       {activeDashboardId === 'ativacoes-neo' && (
         <JiraNeoActivationsDashboard onShowToast={onShowToast} />
+      )}
+      {activeDashboardId === 'lead-time-neo' && (
+        <JiraNeoLeadTimeDashboard onShowToast={onShowToast} />
       )}
       {activeDashboardId === 'lead-time-jira' && (
         <JiraLeadTimeDashboard onShowToast={onShowToast} />
