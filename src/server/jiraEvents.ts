@@ -811,6 +811,7 @@ export async function listJiraEvents(params: {
   totalPending: number;
   totalReviewed: number;
   total: number;
+  availableProjects: string[];
 }> {
   const {
     status = 'pending',
@@ -925,11 +926,30 @@ export async function listJiraEvents(params: {
 
   const result = await pool.query(listQuery, queryParams);
 
+  // Projetos distintos disponíveis para o status atual (independente de filtro de projeto/busca e paginação)
+  let statusClause = '1=1';
+  if (status === 'pending') {
+    statusClause += ' AND is_reviewed = FALSE';
+  } else if (status === 'reviewed') {
+    statusClause += ' AND is_reviewed = TRUE';
+  }
+  const projectsRes = await pool.query<{ projectKey: string }>(
+    `SELECT DISTINCT project_key as "projectKey"
+     FROM jira_review_events
+     WHERE ${statusClause}${userIgnoreClause}
+       AND project_key IS NOT NULL
+       AND project_key <> ''
+     ORDER BY project_key ASC`,
+    userIgnoreParam
+  );
+  const availableProjects = projectsRes.rows.map((r) => r.projectKey);
+
   return {
     events: result.rows,
     totalPending,
     totalReviewed,
     total,
+    availableProjects,
   };
 }
 

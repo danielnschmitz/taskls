@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   BellRing,
   RefreshCw,
@@ -126,11 +126,18 @@ export const JiraReviewPanel: React.FC<JiraReviewPanelProps> = ({
   onRefreshCount,
   onOpenSettings,
 }) => {
+  const PAGE_SIZE = 100;
+
   const [events, setEvents] = useState<JiraReviewEvent[]>([]);
   const [totalPending, setTotalPending] = useState(0);
   const [totalReviewed, setTotalReviewed] = useState(0);
+  const [totalFiltered, setTotalFiltered] = useState(0);
+  const [apiProjects, setApiProjects] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const loadedLimitRef = useRef(PAGE_SIZE);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
   // Filters
   const [activeTab, setActiveTab] = useState<'pending' | 'reviewed'>('pending');
@@ -145,14 +152,18 @@ export const JiraReviewPanel: React.FC<JiraReviewPanelProps> = ({
 
   // Load events
   const fetchEvents = useCallback(async (isSilent = false) => {
-    if (!isSilent) setIsLoading(true);
+    if (!isSilent) {
+      setIsLoading(true);
+      loadedLimitRef.current = PAGE_SIZE;
+    }
     try {
       const params = new URLSearchParams({
         status: activeTab,
         project: selectedProject,
         eventType: selectedEventType,
         search: searchQuery.trim(),
-        limit: '100',
+        limit: String(isSilent ? loadedLimitRef.current : PAGE_SIZE),
+        offset: '0',
       });
 
       const res = await fetch(`/api/jira/events?${params.toString()}`);
@@ -164,6 +175,10 @@ export const JiraReviewPanel: React.FC<JiraReviewPanelProps> = ({
       setEvents(data.events || []);
       setTotalPending(data.totalPending);
       setTotalReviewed(data.totalReviewed);
+      setTotalFiltered(data.total ?? 0);
+      if (data.availableProjects) {
+        setApiProjects(data.availableProjects);
+      }
 
       if (onRefreshCount) {
         onRefreshCount();
@@ -178,6 +193,48 @@ export const JiraReviewPanel: React.FC<JiraReviewPanelProps> = ({
     }
   }, [activeTab, selectedProject, selectedEventType, searchQuery, onShowToast, onRefreshCount]);
 
+  // Load next page when scrolling or clicking "Carregar mais"
+  const loadMoreEvents = useCallback(async () => {
+    if (isLoading || isLoadingMore || events.length >= totalFiltered) return;
+    setIsLoadingMore(true);
+    try {
+      const params = new URLSearchParams({
+        status: activeTab,
+        project: selectedProject,
+        eventType: selectedEventType,
+        search: searchQuery.trim(),
+        limit: String(PAGE_SIZE),
+        offset: String(events.length),
+      });
+
+      const res = await fetch(`/api/jira/events?${params.toString()}`);
+      if (!res.ok) {
+        throw new Error('Falha ao carregar mais eventos do Jira');
+      }
+
+      const data: JiraEventsResponse = await res.json();
+      const incoming = data.events || [];
+      setEvents((prev) => {
+        const existingIds = new Set(prev.map((e) => e.id));
+        const uniqueIncoming = incoming.filter((e) => !existingIds.has(e.id));
+        const next = [...prev, ...uniqueIncoming];
+        loadedLimitRef.current = Math.max(loadedLimitRef.current, next.length);
+        return next;
+      });
+      setTotalPending(data.totalPending);
+      setTotalReviewed(data.totalReviewed);
+      setTotalFiltered(data.total ?? 0);
+      if (data.availableProjects) {
+        setApiProjects(data.availableProjects);
+      }
+    } catch (err: any) {
+      console.error('[JiraReviewPanel] Erro ao carregar mais:', err);
+      onShowToast('Falha ao carregar mais eventos do Jira', 'error');
+    } finally {
+      setIsLoadingMore(false);
+    }
+  }, [isLoading, isLoadingMore, events.length, totalFiltered, activeTab, selectedProject, selectedEventType, searchQuery, onShowToast]);
+
   useEffect(() => {
     fetchEvents();
 
@@ -188,6 +245,23 @@ export const JiraReviewPanel: React.FC<JiraReviewPanelProps> = ({
 
     return () => clearInterval(interval);
   }, [fetchEvents]);
+
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || events.length >= totalFiltered) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          loadMoreEvents();
+        }
+      },
+      { rootMargin: '200px' }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [events.length, totalFiltered, loadMoreEvents]);
 
   // Load webhook info
   const loadWebhookInfo = async () => {
@@ -349,10 +423,16 @@ export const JiraReviewPanel: React.FC<JiraReviewPanelProps> = ({
     setTimeout(() => setIsCopied(false), 3000);
   };
 
-  // Coletar projetos distintos presentes nos eventos para o filtro
-  const availableProjects = Array.from(
-    new Set(events.map((e) => e.projectKey).filter(Boolean))
-  ).sort();
+  // Coletar projetos distintos disponíveis para o filtro (prioriza lista global da API)
+  const availableProjects = useMemo(() => {
+    const base = apiProjects.length > 0
+      ? apiProjects
+      : Array.from(new Set(events.map((e) => e.projectKey).filter(Boolean))).sort();
+    if (selectedProject !== 'all' && !base.includes(selectedProject)) {
+      return [...base, selectedProject].sort();
+    }
+    return base;
+  }, [apiProjects, events, selectedProject]);
 
   return (
     <div className="bg-white dark:bg-[#0a0f1d] border border-slate-200 dark:border-blue-900/40 rounded-2xl p-4 lg:p-6 shadow-xl shadow-slate-200/50 dark:shadow-black/30 relative space-y-5">
@@ -734,6 +814,28 @@ export const JiraReviewPanel: React.FC<JiraReviewPanelProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {!isLoading && events.length < totalFiltered && (
+        <div ref={loadMoreSentinelRef} className="pt-2 flex flex-col items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={loadMoreEvents}
+            disabled={isLoadingMore}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-all shadow-sm disabled:opacity-60"
+          >
+            {isLoadingMore ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-500" />
+                <span>Carregando mais alterações...</span>
+              </>
+            ) : (
+              <span>
+                Carregar mais ({events.length} de {totalFiltered} alterações exibidas)
+              </span>
+            )}
+          </button>
         </div>
       )}
 

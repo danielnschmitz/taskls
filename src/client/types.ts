@@ -233,6 +233,7 @@ export interface JiraEventsResponse {
   totalPending: number;
   totalReviewed: number;
   total: number;
+  availableProjects?: string[];
 }
 
 export interface JiraReviewGroup {
